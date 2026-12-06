@@ -1,0 +1,146 @@
+{
+  "info": {
+    "name": "DeepSeek Harness 订单 Agent",
+    "description": "验证本地 POST /chat。先查询 A1001，保留保存的 sessionId，并重启服务后再发追问。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:3000", "type": "string" },
+    { "key": "sessionId", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "查询 A1001",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"message\": \"查一下订单 A1001 的状态\"\n}" }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('查询成功并保存会话', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.sessionId).to.match(/^session-[a-f0-9]{32}$/);",
+              "  pm.expect(body.finishReason).to.equal('completed');",
+              "  pm.expect(body.answer).to.be.a('string').and.not.empty;",
+              "  pm.collectionVariables.set('sessionId', body.sessionId);",
+              "});",
+              "pm.test('工具返回已发货与预计送达日期', function () {",
+              "  const events = pm.response.json().events;",
+              "  const call = events.find((event) => event.type === 'tool/call' && event.name === 'lookup_order' && event.input?.orderId === 'A1001');",
+              "  pm.expect(call).to.exist;",
+              "  const result = events.find((event) => event.type === 'tool/result' && event.callId === call.callId);",
+              "  pm.expect(result?.result).to.deep.equal({ found: true, orderId: 'A1001', status: '已发货', estimatedDelivery: '2026-12-08' });",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "重启后追问送达日期",
+      "request": {
+        "description": "发送前停止 HTTP 服务，等待退出，再从同一项目目录启动。使用第一条请求保存的 sessionId。",
+        "method": "POST",
+        "url": "{{baseUrl}}/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"sessionId\": \"{{sessionId}}\",\n  \"message\": \"那什么时候送到？\"\n}" }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('延续原会话并使用历史中的日期', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.sessionId).to.equal(pm.collectionVariables.get('sessionId'));",
+              "  pm.expect(body.finishReason).to.equal('completed');",
+              "  pm.expect(body.answer).to.match(/2026\\s*[年./-]\\s*0?12\\s*[月./-]\\s*0?8(?:日|\\b)/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "查询不存在的订单",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"message\": \"查一下订单 Z9999 的状态\"\n}" }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('未查到订单仍正常完成', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.finishReason).to.equal('completed');",
+              "  const result = body.events.find((event) => event.type === 'tool/result' && event.name === 'lookup_order' && event.result?.orderId === 'Z9999');",
+              "  pm.expect(result?.result).to.deep.equal({ found: false, orderId: 'Z9999' });",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "空消息",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"message\": \" \"\n}" }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('空消息返回 400', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json().error.code).to.equal('INVALID_REQUEST');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "不存在的会话",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"sessionId\": \"session-00000000000000000000000000000000\",\n  \"message\": \"继续查询\"\n}" }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('未知会话返回 404', function () {",
+              "  pm.response.to.have.status(404);",
+              "  pm.expect(pm.response.json().error.code).to.equal('SESSION_NOT_FOUND');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

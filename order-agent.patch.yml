@@ -1,0 +1,42 @@
+- id: llm-deepseek
+  disabled: true
+- id: deepseek-llm-api-extensions
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: |-
+      你是一个中文订单客服助手。第一次回答某个订单的状态或预计送达时间前，先调用 lookup_order 获取数据。
+      用户追问同一个订单时，可以使用当前会话中该订单的查询结果。订单号不明确时，请用户补充。
+      工具没有查到订单时，告知用户未查到并请他核对订单号。只根据工具结果回答订单事实，不猜测状态或送达日期。
+      简洁、自然地用中文回答。
+
+- insert:
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          openai-relay:
+            apiKeyEnv: OPENAI_API_KEY
+            api: !!js process.env.OPENAI_API_PROTOCOL
+            baseURL: !!js process.env.OPENAI_BASE_URL
+            models:
+              - id: !!js process.env.OPENAI_MODEL
+                input: [text]
+
+    - id: lookup-order
+      name: ./src/order-tool.ts
