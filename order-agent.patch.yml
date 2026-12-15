@@ -39,4 +39,4 @@
                 input: [text]
 
     - id: lookup-order
-      name: ./src/order-tool.ts
+      name: ./src/runtime/order-tool.ts

@@ -1,9 +1,11 @@
-import { DeepSeekHarness, JsonRpcResponseError } from "@deepseek-ai/dsh-sdk-client";
+import { DeepSeekHarness } from "@deepseek-ai/dsh-sdk-client";
+import type { RunResult } from "@deepseek-ai/dsh-sdk-client";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import type { RuntimeErrorCode } from "../shared/contract.ts";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
+const root = fileURLToPath(new URL("../../", import.meta.url));
 
 const relayConfig = z.object({
   OPENAI_BASE_URL: z
@@ -27,6 +29,11 @@ const relayConfig = z.object({
     .enum(["openai-completions", "openai-responses"])
     .default("openai-completions"),
 });
+
+export type ChatResult =
+  | { kind: "done"; result: RunResult }
+  | { kind: "busy" }
+  | { kind: "error"; code: RuntimeErrorCode; message: string };
 
 export function createOrderAgent() {
   const config = relayConfig.safeParse(process.env);
@@ -54,23 +61,22 @@ export function createOrderAgent() {
   return {
     start: () => harness.start(),
     close: () => harness.close(),
-    async chat(message: string, previousSessionId?: string) {
-      const session = harness.session(previousSessionId);
+    async chat(message: string, sessionId: string, resume: boolean): Promise<ChatResult> {
+      const session = harness.session(sessionId);
       const { id } = session;
       if (busySessions.has(id)) return { kind: "busy" } as const;
       busySessions.add(id);
       try {
-        if (previousSessionId !== undefined && !openedSessions.has(id)) {
+        if (resume && !openedSessions.has(id)) {
           try {
             await harness.resumeSession(id);
           } catch (error: unknown) {
-            if (
-              error instanceof JsonRpcResponseError &&
-              error.message === `session "${id}" not found`
-            ) {
-              return { kind: "missing" } as const;
-            }
-            throw error;
+            const detail = error instanceof Error ? error.message : String(error);
+            return {
+              kind: "error",
+              code: "RESUME_FAILED",
+              message: `会话恢复失败：${detail}`,
+            } as const;
           }
           openedSessions.add(id);
         }
@@ -78,6 +84,9 @@ export function createOrderAgent() {
         const result = await session.run(message);
         openedSessions.add(id);
         return { kind: "done", result } as const;
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return { kind: "error", code: "RUN_FAILED", message: `执行失败：${detail}` } as const;
       } finally {
         busySessions.delete(id);
       }
