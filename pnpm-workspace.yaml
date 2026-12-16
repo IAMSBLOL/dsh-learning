@@ -1,0 +1,5 @@
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': false
+  koffi: false
+  node-pty: false
+  protobufjs: false
