@@ -1,9 +1,11 @@
 import { DeepSeekHarness } from "@deepseek-ai/dsh-sdk-client";
 import type { RunResult } from "@deepseek-ai/dsh-sdk-client";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import type { RuntimeErrorCode } from "../shared/contract.ts";
+import type { ChatStreamFrame, RuntimeErrorCode } from "../shared/contract.ts";
+import { createEventProjector } from "./events.ts";
+import { readChatHistory } from "./history.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -35,6 +37,14 @@ export type ChatResult =
   | { kind: "busy" }
   | { kind: "error"; code: RuntimeErrorCode; message: string };
 
+export type ChatStreamStart =
+  | { kind: "busy" }
+  | { kind: "error"; code: RuntimeErrorCode; message: string }
+  | {
+      kind: "ready";
+      run: (onFrame: (frame: ChatStreamFrame) => Promise<void>) => Promise<void>;
+    };
+
 export function createOrderAgent() {
   const config = relayConfig.safeParse(process.env);
   if (!config.success) {
@@ -43,10 +53,12 @@ export function createOrderAgent() {
     );
     throw new Error(`请检查环境变量或项目 .env 中的中转站配置：${issues.join("、")}。`);
   }
+  const dshHome = resolve(root, process.env.ORDER_AGENT_DSH_HOME ?? ".dsh-data");
+  const sessionsRoot = join(dshHome, "sessions");
   const harness = new DeepSeekHarness({
     cwd: root,
     processCwd: root,
-    dshHome: resolve(root, process.env.ORDER_AGENT_DSH_HOME ?? ".dsh-data"),
+    dshHome,
     profile: "sdk-minimal",
     patches: [resolve(root, "order-agent.patch.yml")],
     provider: "openai-relay",
@@ -61,6 +73,7 @@ export function createOrderAgent() {
   return {
     start: () => harness.start(),
     close: () => harness.close(),
+    history: (sessionId: string) => readChatHistory(sessionsRoot, sessionId),
     async chat(message: string, sessionId: string, resume: boolean): Promise<ChatResult> {
       const session = harness.session(sessionId);
       const { id } = session;
@@ -90,6 +103,86 @@ export function createOrderAgent() {
       } finally {
         busySessions.delete(id);
       }
+    },
+    async chatStream(
+      message: string,
+      sessionId: string,
+      resume: boolean,
+    ): Promise<ChatStreamStart> {
+      const session = harness.session(sessionId);
+      const { id } = session;
+      if (busySessions.has(id)) return { kind: "busy" } as const;
+      busySessions.add(id);
+
+      if (resume && !openedSessions.has(id)) {
+        try {
+          await harness.resumeSession(id);
+        } catch (error: unknown) {
+          busySessions.delete(id);
+          const detail = error instanceof Error ? error.message : String(error);
+          return {
+            kind: "error",
+            code: "RESUME_FAILED",
+            message: `会话恢复失败：${detail}`,
+          } as const;
+        }
+        openedSessions.add(id);
+      }
+
+      return {
+        kind: "ready",
+        run: async (onFrame: (frame: ChatStreamFrame) => Promise<void>) => {
+          await onFrame({ type: "session", sessionId: id }).catch(() => {});
+          const projector = createEventProjector();
+
+          let result: RunResult;
+          try {
+            result = await session.run(message, {
+              onNotification: (notification) => {
+                if (
+                  notification.method === "session.event" &&
+                  notification.params.sessionId === id
+                ) {
+                  const projected = projector.project(
+                    notification.params.event as RunResult["events"][number],
+                  );
+                  if (projected !== undefined) {
+                    void onFrame({ type: "event", event: projected });
+                  }
+                }
+              },
+            });
+            openedSessions.add(id);
+          } catch (error: unknown) {
+            const detail = error instanceof Error ? error.message : String(error);
+            await onFrame({
+              type: "error",
+              error: { code: "HARNESS_ERROR", message: `执行失败：${detail}` },
+            }).catch(() => {});
+            return;
+          } finally {
+            busySessions.delete(id);
+          }
+
+          if (result.finishReason === "completed") {
+            await onFrame({
+              type: "done",
+              sessionId: id,
+              answer: result.finalResponse,
+              finishReason: result.finishReason,
+            }).catch(() => {});
+          } else {
+            await onFrame({
+              type: "error",
+              error: {
+                code: "AGENT_TURN_FAILED",
+                message: "Agent 本轮未正常完成。",
+                ...(result.finishReason !== null ? { finishReason: result.finishReason } : {}),
+              },
+            }).catch(() => {});
+          }
+        },
+      };
     },
   };
 }

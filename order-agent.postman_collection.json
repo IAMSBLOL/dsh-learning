@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "DeepSeek Harness 订单 Agent",
-    "description": "验证本地 POST /chat。先查询 A1001，保留保存的 sessionId，并重启服务后再发追问。",
+    "description": "验证本地 POST /chat（批量 JSON）、POST /chat/stream（SSE）与 GET /sessions/:sessionId/messages（读取会话历史）。先查询 A1001 并保留 sessionId，可在重启服务后发追问、查询会话历史；流式查询用于观察逐帧事件。",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -44,6 +44,16 @@
       ]
     },
     {
+      "name": "流式查询 A1001",
+      "request": {
+        "description": "POST /chat/stream 返回 text/event-stream（SSE）。在响应区观察：第一帧 session，中间是 event（turn/start、step/start、assistant/message、tool/call、tool/result、turn/end 等，与批量 events 同形），最后是 done 或 error。这是新会话，不会改写 Collection 变量 sessionId。",
+        "method": "POST",
+        "url": "{{baseUrl}}/chat/stream",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"message\": \"查一下订单 A1001 的状态\"\n}" }
+      }
+    },
+    {
       "name": "重启后追问送达日期",
       "request": {
         "description": "发送前停止 HTTP 服务，等待退出，再从同一项目目录启动。使用第一条请求保存的 sessionId。",
@@ -64,6 +74,40 @@
               "  pm.expect(body.sessionId).to.equal(pm.collectionVariables.get('sessionId'));",
               "  pm.expect(body.finishReason).to.equal('completed');",
               "  pm.expect(body.answer).to.match(/2026\\s*[年./-]\\s*0?12\\s*[月./-]\\s*0?8(?:日|\\b)/);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "查询会话历史",
+      "request": {
+        "description": "GET /sessions/:sessionId/messages 只读恢复会话历史。先发送第 1 条请求（以及可选的“重启后追问送达日期”）保存 sessionId，再发送本请求。响应只包含 role 为 user / assistant 的可见消息（每项含 content、turn）；不含系统提示词、运行时注入、推理文本、工具调用/结果或 usage。",
+        "method": "GET",
+        "url": "{{baseUrl}}/sessions/{{sessionId}}/messages"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('取回原会话的历史消息', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.sessionId).to.equal(pm.collectionVariables.get('sessionId'));",
+              "  pm.expect(body.messages.length).to.be.at.least(2);",
+              "  body.messages.forEach((message) => {",
+              "    pm.expect(['user', 'assistant']).to.include(message.role);",
+              "    pm.expect(message.content).to.be.a('string').and.not.empty;",
+              "    pm.expect(message.turn).to.be.a('number');",
+              "  });",
+              "  pm.expect(body.messages[0].role).to.equal('user');",
+              "  pm.expect(body.messages[0].content).to.include('A1001');",
+              "  const last = body.messages[body.messages.length - 1];",
+              "  pm.expect(last.role).to.equal('assistant');",
+              "  pm.expect(last.content).to.match(/2026\\s*[年./-]\\s*0?12\\s*[月./-]\\s*0?8(?:日|\\b)/);",
               "});"
             ]
           }

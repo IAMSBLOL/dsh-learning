@@ -9,12 +9,13 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 export interface SessionRecord {
   id: string;
   ownerId: string | null;
+  modelName: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SessionRegistry {
-  create(id: string): void;
+  create(id: string, modelName?: string | null): void;
   find(id: string): SessionRecord | undefined;
   touch(id: string): void;
   close(): void;
@@ -24,6 +25,7 @@ export interface SessionRegistry {
 const sessionRowSchema = z.object({
   id: z.string(),
   owner_id: z.string().nullable(),
+  model_name: z.string().nullable(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -40,8 +42,8 @@ interface Migration {
 }
 
 // 迁移列表:严格按 version 从小到大排列,新改动追加到数组末尾。
-// 将来要加索引,就这样追加一条(而不是去改 version 1):
-//   { version: 2, up: "CREATE INDEX idx_sessions_updated ON sessions(updated_at);" }
+// 将来要加索引,就这样追加一条(而不是去改已经发布的旧迁移):
+//   { version: 3, up: "CREATE INDEX idx_sessions_updated ON sessions(updated_at);" }
 const MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -53,6 +55,13 @@ const MIGRATIONS: Migration[] = [
         updated_at TEXT NOT NULL
       );
     `,
+  },
+  {
+    version: 2,
+    // 给已存在的 sessions 表增加一列。
+    // SQLite 的 ADD COLUMN 只支持"追加到末尾"，不能指定位置;
+    // 没写 NOT NULL 也没给 DEFAULT，存量行的 model_name 自动为 NULL。
+    up: "ALTER TABLE sessions ADD COLUMN model_name TEXT;",
   },
 ];
 
@@ -162,20 +171,20 @@ export function createSessionRegistry(
   migrate(db);
 
   const insert = db.prepare(
-    `INSERT INTO sessions (id, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO sessions (id, owner_id, model_name, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(id) DO NOTHING`,
   );
   const select = db.prepare(
-    "SELECT id, owner_id, created_at, updated_at FROM sessions WHERE id = ?",
+    "SELECT id, owner_id, model_name, created_at, updated_at FROM sessions WHERE id = ?",
   );
   const update = db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?");
 
   return {
-    create(id) {
+    create(id, modelName = null) {
       const now = new Date().toISOString();
       // 幂等:重复 id 走 ON CONFLICT DO NOTHING,静默跳过,不抛主键冲突。
-      insert.run(id, null, now, now);
+      insert.run(id, null, modelName, now, now);
     },
     find(id) {
       const raw = select.get(id);
@@ -184,6 +193,7 @@ export function createSessionRegistry(
       return {
         id: row.id,
         ownerId: row.owner_id,
+        modelName: row.model_name,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       };
